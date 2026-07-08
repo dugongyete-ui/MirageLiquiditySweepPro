@@ -23,62 +23,114 @@ app.use(express.text({ type: 'text/plain', limit: '16kb' }));
 app.use(express.text({ type: '*/*', limit: '16kb' }));
 
 // ══════════════════════════════════════════════════════════
-// Telegram helper — uses native fetch (Node 18+)
+// Helpers
+// ══════════════════════════════════════════════════════════
+function ts() {
+  return new Date().toISOString();
+}
+
+// Escape special HTML chars so Telegram parse_mode:HTML never breaks
+function esc(v) {
+  return String(v ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+// ══════════════════════════════════════════════════════════
+// Telegram helper — native fetch (Node 18+), 6 s timeout,
+// up to 2 retries with backoff for 429 / 5xx responses.
 // ══════════════════════════════════════════════════════════
 async function sendTelegram(text, parseMode = 'HTML') {
   if (!BOT_TOKEN || !CHAT_ID) {
     throw new Error('TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is not configured.');
   }
 
-  const url  = `https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`;
-  const body = JSON.stringify({
+  const url      = `https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`;
+  const payload  = JSON.stringify({
     chat_id:                  CHAT_ID,
     text,
-    parse_mode:               parseMode,
+    ...(parseMode ? { parse_mode: parseMode } : {}),
     disable_web_page_preview: true
   });
 
-  const res  = await fetch(url, {
-    method:  'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body
-  });
-  const data = await res.json();
-  if (!data.ok) throw new Error(`Telegram: ${data.description}`);
-  return data;
+  const MAX_ATTEMPTS = 3;
+  let lastErr;
+
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+    const controller = new AbortController();
+    const timer      = setTimeout(() => controller.abort(), 6_000);
+
+    try {
+      const res  = await fetch(url, {
+        method:  'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body:    payload,
+        signal:  controller.signal
+      });
+      clearTimeout(timer);
+
+      // Retry on rate-limit or server errors
+      if (res.status === 429 || res.status >= 500) {
+        const retryAfter = parseInt(res.headers.get('retry-after') || '2', 10);
+        const delay      = Math.min(retryAfter * 1000, 8_000) * attempt;
+        lastErr = new Error(`Telegram HTTP ${res.status}`);
+        if (attempt < MAX_ATTEMPTS) {
+          await new Promise(r => setTimeout(r, delay));
+          continue;
+        }
+        throw lastErr;
+      }
+
+      const data = await res.json();
+      if (!data.ok) throw new Error(`Telegram: ${data.description}`);
+      return data;
+
+    } catch (err) {
+      clearTimeout(timer);
+      lastErr = err;
+      if (err.name === 'AbortError') lastErr = new Error('Telegram request timed out');
+      if (attempt < MAX_ATTEMPTS) {
+        await new Promise(r => setTimeout(r, 1_500 * attempt));
+      }
+    }
+  }
+
+  throw lastErr;
 }
 
 // ══════════════════════════════════════════════════════════
 // Formatters
-// Formats a JSON signal payload from Pine Script Section 15
-// (webhookInput = true) into a clean Telegram HTML message.
 // ══════════════════════════════════════════════════════════
+
+// JSON signal (webhookInput = true in Pine Script, Section 15)
+// Fields are HTML-escaped before insertion to prevent parse errors.
 function formatEntrySignal(d) {
-  const isBuy  = String(d.action).toLowerCase() === 'buy';
-  const icon   = isBuy ? '🟢' : '🔴';
-  const dir    = isBuy ? 'LONG  ▲' : 'SHORT ▼';
-  const time   = new Date().toUTCString();
+  const isBuy = String(d.action).toLowerCase() === 'buy';
+  const icon  = isBuy ? '🟢' : '🔴';
+  const dir   = isBuy ? 'LONG  ▲' : 'SHORT ▼';
+  const time  = new Date().toUTCString();
 
   return (
-    `${icon} <b>${dir} — ${d.ticker}</b>\n` +
+    `${icon} <b>${dir} — ${esc(d.ticker)}</b>\n` +
     `\n` +
-    `🏅 Score:  <b>${d.score}/100</b>\n` +
-    `💰 Entry:  <code>${d.price}</code>\n` +
+    `🏅 Score:  <b>${esc(d.score)}/100</b>\n` +
+    `💰 Entry:  <code>${esc(d.price)}</code>\n` +
     `\n` +
-    `🛑 SL:     <code>${d.sl}</code>\n` +
-    `🎯 TP1:    <code>${d.tp1}</code>\n` +
-    `🎯🎯 TP2: <code>${d.tp2}</code>\n` +
-    `🏆 TP3:    <code>${d.tp3}</code>\n` +
+    `🛑 SL:     <code>${esc(d.sl)}</code>\n` +
+    `🎯 TP1:    <code>${esc(d.tp1)}</code>\n` +
+    `🎯🎯 TP2: <code>${esc(d.tp2)}</code>\n` +
+    `🏆 TP3:    <code>${esc(d.tp3)}</code>\n` +
     `\n` +
-    `⚖️  R:R:   <b>${d.rr}R</b>\n` +
+    `⚖️  R:R:   <b>${esc(d.rr)}R</b>\n` +
     `\n` +
     `⏰ ${time}\n` +
     `📡 <i>Mirage LSP v1.3.1</i>`
   );
 }
 
-// Plain-text alerts (SL hit, TP hit, break-even) come as
-// already-formatted strings from Pine Script — pass through as-is.
+// Plain-text alerts (SL hit, TP hit, break-even) from Pine Script —
+// sent without parse_mode so no HTML interpretation is applied.
 function formatTextAlert(raw) {
   return raw;
 }
@@ -208,12 +260,15 @@ app.use((req, res) => {
   res.status(404).json({ ok: false, error: 'Not found' });
 });
 
-// ══════════════════════════════════════════════════════════
-// Helpers
-// ══════════════════════════════════════════════════════════
-function ts() {
-  return new Date().toISOString();
-}
+// ── Malformed JSON error handler (must be after routes) ──
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, next) => {
+  if (err.type === 'entity.parse.failed') {
+    return res.status(400).json({ ok: false, error: 'Invalid JSON body' });
+  }
+  console.error(`[${ts()}] ❌ Unhandled: ${err.message}`);
+  res.status(500).json({ ok: false, error: 'Internal server error' });
+});
 
 // ══════════════════════════════════════════════════════════
 // Start
