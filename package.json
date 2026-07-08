@@ -1,0 +1,16 @@
+{
+  "name": "mirage-lsp-telegram-bot",
+  "version": "1.0.0",
+  "description": "Mirage Liquidity Sweep Pro — TradingView webhook to Telegram bot",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node server.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "express": "^4.18.2"
+  }
+}
