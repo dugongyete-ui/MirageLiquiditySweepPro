@@ -155,19 +155,42 @@ async function registerCommands() {
 // ══════════════════════════════════════════════════════════
 // Formatters
 // ══════════════════════════════════════════════════════════
+
+// Detect decimal places from a price string/number.
+// Pine Script uses format.mintick (e.g. XAUUSD = 0.01 → 2 decimals).
+// JSON numbers drop trailing zeros (3310.20 → 3310.2), so we
+// re-apply the correct decimal count detected from d.price.
+function detectDecimals(priceVal) {
+  const s   = String(priceVal);
+  const dot = s.indexOf('.');
+  return dot === -1 ? 0 : s.length - dot - 1;
+}
+
 function formatEntrySignal(d) {
   const isBuy = String(d.action).toLowerCase() === 'buy';
   const icon  = isBuy ? '🟢' : '🔴';
   const dir   = isBuy ? 'LONG  ▲' : 'SHORT ▼';
 
+  // Use decimal count from `price` as the reference for all price fields.
+  // e.g. price=3320.45 → 2 decimals → all prices show X.XX
+  const dec  = detectDecimals(d.price);
+  const fmtP = (v) => Number(v).toFixed(dec);
+
+  // TF is present only if Pine Script JSON was modified to include it.
+  // By default, Pine Script JSON (line 1073) does NOT include "tf".
+  // Text-mode alerts (webhookInput=false) include TF in the message body.
+  const tfLine = d.tf ? `📊 TF:      <b>${esc(d.tf)}</b>\n` : '';
+
   return (
     `${icon} <b>${dir} — ${esc(d.ticker)}</b>\n\n` +
     `🏅 Score:   <b>${esc(d.score)}/100</b>\n` +
-    `💰 Entry:   <code>${esc(d.price)}</code>\n\n` +
-    `🛑 SL:      <code>${esc(d.sl)}</code>\n` +
-    `🎯 TP1:     <code>${esc(d.tp1)}</code>\n` +
-    `🎯🎯 TP2:  <code>${esc(d.tp2)}</code>\n` +
-    `🏆 TP3:     <code>${esc(d.tp3)}</code>\n\n` +
+    `💰 Entry:   <code>${fmtP(d.price)}</code>\n` +
+    tfLine +
+    `\n` +
+    `🛑 SL:      <code>${fmtP(d.sl)}</code>\n` +
+    `🎯 TP1:     <code>${fmtP(d.tp1)}</code>\n` +
+    `🎯🎯 TP2:  <code>${fmtP(d.tp2)}</code>\n` +
+    `🏆 TP3:     <code>${fmtP(d.tp3)}</code>\n\n` +
     `⚖️  R:R:    <b>${esc(d.rr)}R</b>\n\n` +
     `⏰ ${new Date().toUTCString()}\n` +
     `📡 <i>Mirage LSP v1.3.1</i>`
